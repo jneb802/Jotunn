@@ -60,6 +60,29 @@ namespace Jotunn
         /// <param name="recursive">Traverse all child transforms</param>
         private static void FixReferencesInternal(this GameObject gameObject, bool recursive)
         {
+            if (!recursive)
+            {
+                FixComponentReferences(gameObject, null);
+                return;
+            }
+
+            // Replace all mock children first. A field that points at a mock child then gets the copy
+            // that replaced it, not the registered prefab with the same name.
+            var replacedChildren = new HashSet<GameObject>();
+
+            try
+            {
+                ReplaceMockChildren(gameObject, replacedChildren);
+                FixComponentReferences(gameObject, replacedChildren);
+            }
+            finally
+            {
+                MockManager.ReplacedMocks.Clear();
+            }
+        }
+
+        private static void FixComponentReferences(GameObject gameObject, HashSet<GameObject> replacedChildren)
+        {
             foreach (var component in gameObject.GetComponents<Component>())
             {
                 if (!(component is Transform))
@@ -68,11 +91,22 @@ namespace Jotunn
                 }
             }
 
-            if (!recursive)
+            if (replacedChildren == null)
             {
                 return;
             }
 
+            foreach (Transform child in gameObject.transform)
+            {
+                if (!replacedChildren.Contains(child.gameObject))
+                {
+                    FixComponentReferences(child.gameObject, replacedChildren);
+                }
+            }
+        }
+
+        private static void ReplaceMockChildren(GameObject gameObject, HashSet<GameObject> replacedChildren)
+        {
             List<Tuple<Transform, GameObject>> mockChildren = new List<Tuple<Transform, GameObject>>();
 
             foreach (Transform child in gameObject.transform)
@@ -85,14 +119,15 @@ namespace Jotunn
                 }
                 else
                 {
-                    child.gameObject.FixReferencesInternal(true);
+                    ReplaceMockChildren(child.gameObject, replacedChildren);
                 }
             }
 
             // mock GameObjects have to be replaced in a second loop to avoid modifying the transform hierarchy while iterating over it
             foreach (var mockChild in mockChildren)
             {
-                MockManager.ReplaceMockGameObject(mockChild.Item1, mockChild.Item2, gameObject);
+                GameObject copy = MockManager.ReplaceMockGameObject(mockChild.Item1, mockChild.Item2, gameObject);
+                replacedChildren.Add(copy ? copy : mockChild.Item1.gameObject);
             }
         }
 

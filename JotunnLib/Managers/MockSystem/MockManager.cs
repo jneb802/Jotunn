@@ -232,14 +232,20 @@ namespace Jotunn.Managers
             }
         }
 
-        internal static void ReplaceMockGameObject(Transform child, GameObject realPrefab, GameObject parent)
+        /// <summary>
+        ///     Mock children replaced by the current recursive FixReferences call, and their components,
+        ///     keyed by instance ID. The value is the copy, or the component of the copy, that replaced them.
+        /// </summary>
+        internal static readonly Dictionary<int, Object> ReplacedMocks = new Dictionary<int, Object>();
+
+        internal static GameObject ReplaceMockGameObject(Transform child, GameObject realPrefab, GameObject parent)
         {
             if (IsPersistent(parent))
             {
                 Logger.LogWarning($"Cannot replace mock child {child.name} in persistent prefab {parent.name}. " +
                                   $"Clone the prefab before replacing mocks, i.e. with PrefabManager.Instance.CreateClonedPrefab " +
                                   $"or ZoneManager.Instance.CreateLocationContainer for locations");
-                return;
+                return null;
             }
 
             var newObject = Object.Instantiate(realPrefab, parent.transform);
@@ -249,9 +255,33 @@ namespace Jotunn.Managers
             newObject.transform.rotation = child.gameObject.transform.rotation;
             newObject.transform.localScale = child.gameObject.transform.localScale;
 
+            ReplacedMocks[child.gameObject.GetInstanceID()] = newObject;
+
+            foreach (Component component in child.GetComponents<Component>())
+            {
+                Component copy = component ? newObject.GetComponent(component.GetType()) : null;
+
+                if (copy)
+                {
+                    ReplacedMocks[component.GetInstanceID()] = copy;
+                }
+            }
+
             int siblingIndex = child.GetSiblingIndex();
             Object.DestroyImmediate(child.gameObject);
             newObject.transform.SetSiblingIndex(siblingIndex);
+            return newObject;
+        }
+
+        private static Object GetReplacedMockOrRealPrefab(Object target, Type type)
+        {
+            // The mock child is destroyed by now, but its instance ID can still be read
+            if (!ReferenceEquals(target, null) && ReplacedMocks.TryGetValue(target.GetInstanceID(), out Object copy) && type.IsInstanceOfType(copy))
+            {
+                return copy;
+            }
+
+            return GetRealPrefabFromMock(target, type);
         }
 
         private static bool IsPersistent(GameObject parent) {
@@ -314,7 +344,7 @@ namespace Jotunn.Managers
             if (member.IsUnityObject && member.HasGetMethod && member.HasSetMethod)
             {
                 var target = (Object)member.GetValue(objectToFix);
-                var realPrefab = GetRealPrefabFromMock(target, member.MemberType);
+                var realPrefab = GetReplacedMockOrRealPrefab(target, member.MemberType);
                 if (realPrefab)
                 {
                     member.SetValue(objectToFix, realPrefab);
@@ -354,7 +384,7 @@ namespace Jotunn.Managers
 
                 foreach (var unityObject in currentValues)
                 {
-                    var realPrefab = GetRealPrefabFromMock(unityObject, member.EnumeratedType);
+                    var realPrefab = GetReplacedMockOrRealPrefab(unityObject, member.EnumeratedType);
                     list.Add(realPrefab ? realPrefab : unityObject);
                     hasAnyMockResolved = hasAnyMockResolved || realPrefab;
 
